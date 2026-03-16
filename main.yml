@@ -1,0 +1,304 @@
+name: Magazine Generator
+
+on:
+  workflow_dispatch:
+    inputs:
+      new_yorker:
+        description: 'New Yorker'
+        type: boolean
+        default: false
+      scientific_american:
+        description: 'Scientific American'
+        type: boolean
+        default: false
+      economist:
+        description: 'The Economist'
+        type: boolean
+        default: false
+      time:
+        description: 'TIME'
+        type: boolean
+        default: false
+      fixed_issue_count:
+        description: 'Number of issues to process'
+        type: choice
+        options:
+          - '1'
+          - '2'
+          - '3'
+          - '4'
+          - '5'
+          - '6'
+        default: '1'
+      enable_batch_mode:
+        description: '⚠️ Enable batch mode (processes ALL available issues - use with caution)'
+        type: boolean
+        default: false
+
+jobs:
+  generate_magazines:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Install Calibre
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xdg-utils xz-utils
+          sudo apt-get install -y libxcb-cursor0 libxcb-xinerama0 libegl1 libopengl0
+          sudo -v && wget -nv -O- https://download.calibre-ebook.com/linux-installer.sh | sudo sh /dev/stdin
+      - name: Set up Chrome
+        uses: browser-actions/setup-chrome@latest
+      - name: Set up ChromeDriver
+        uses: nanasess/setup-chromedriver@v2
+
+      - name: Generate New Yorker
+        if: ${{ github.event.inputs.new_yorker == 'true' }}
+        run: |
+          python3 -m venv venv
+          source venv/bin/activate
+          pip install requests beautifulsoup4
+          python assets/NY/nydate.py
+
+          if [[ "${{ github.event.inputs.enable_batch_mode }}" == "true" ]]; then
+            issue_count_NY=$(awk 'END{print NR}' issuedate_NY.txt)
+            echo "Batch mode: Found $issue_count_NY issues to process"
+          else
+            issue_count_NY=${{ github.event.inputs.fixed_issue_count }}
+            echo "Fixed mode: Processing $issue_count_NY issues"
+          fi
+          
+          for i in $(seq 1 $issue_count_NY); do
+            echo "Processing issue $i of $issue_count_NY"
+
+            wget https://raw.githubusercontent.com/kovidgoyal/calibre/master/recipes/new_yorker.recipe -O NY.recipe
+            python assets/NY/replace_NY.py
+            ebook-convert NY.recipe output_raw.epub
+            ebook-meta output_raw.epub > epub_metadata.txt
+            ebook-meta output_raw.epub --get-cover=cover.jpg
+            unzip -o output_raw.epub -d output_folder
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|<hr class="calibre\d+"/><p class="paywall">.{0,500}?</p><div class="contentheaderwrapper-cqmzin" data-testid="GenericCallout"><div class="contentheaderwrapper-cqmzin"><div class="contentheaderwrapper-cqmzin">.{0,600}?</div></div></div>||g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|<div class="contentheaderwrapper-cqmzin"[^>]*>.{0,500}?<a[^>]*><span><em[^>]*>.{0,300}?Sign up.{0,300}?</em></span></a></div></div>||g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|<strong class="calibre\d+">.{0,100}?</strong><br class="contentheaderwrapper-clujbs"/>Subscribers get full access. <a href="[^"]+"><em class="calibre\d+">Read the issue</em></a>.{0,1000}?</div></picture></span></div>.{0,300}?<hr class="calibre\d+"/>||g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|<div class="contentheaderwrapper-clujbs"[^>]*>.{0,200}?<a[^>]+[^"]+"[^>]*>.{0,200}?<em[^>]*>.{0,200}?<strong[^>]*>.{0,50}?</strong>.{0,200}?</em></span></a></div></div>||g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|<p class="paywall"><em[^>]*>.{0,50}?<a[^>]+([^<]*ign up[^<]*)</a></em>.{0,10}?</p>||g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|<picture><img alt="" class="calibre\d+" src="[^"]+"/></picture>||g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|(<a href="https://www\.newyorker\.com/contributors/[^"]+">)<span><picture>.*?</picture></span>(</a>)|$1$2|gs' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|This article was downloaded by <strong[^>]*>calibre</strong> from ||g' {} \;
+            perl -pi -e 's|calibre</dc:creator>|The New Yorker</dc:creator>|g' output_folder/content.opf
+            cd output_folder
+            zip -X0 ../output.epub mimetype
+            zip -r ../output.epub .
+            cd ..
+            rm -rf output_folder
+            ebook-convert output.epub output.pdf \
+                --pdf-page-margin-top 30 \
+                --pdf-page-margin-bottom 40 \
+                --base-font-size 13 \
+                --extra-css "assets/NY/styles_NY.css"
+            folder_name=$(sed 's/\//-/g' published_date.txt)
+            year=$(echo "$folder_name" | cut -d '-' -f 1)
+            mkdir -p NY/"$year"/"$folder_name"
+            mv output.epub NY/"$year"/"$folder_name"/NY_"$folder_name".epub
+            mv output.pdf NY/"$year"/"$folder_name"/NY_"$folder_name".pdf
+            mv cover.jpg NY/"$year"/"$folder_name"
+          done
+
+      - name: Generate Scientific American
+        if: ${{ github.event.inputs.scientific_american == 'true' }}
+        run: |
+          python3 -m venv venv
+          source venv/bin/activate
+          pip install requests beautifulsoup4
+          python assets/SA/SAdate.py
+
+          if [[ "${{ github.event.inputs.enable_batch_mode }}" == "true" ]]; then
+            issue_count_SA=$(awk 'END{print NR}' editiondate.txt)
+            echo "Batch mode: Found $issue_count_SA issues to process"
+          else
+            issue_count_SA=${{ github.event.inputs.fixed_issue_count }}
+            echo "Fixed mode: Processing $issue_count_SA issues"
+          fi
+          
+          for i in $(seq 1 $issue_count_SA); do
+            echo "Processing issue $i of $issue_count_SA"
+
+            wget https://raw.githubusercontent.com/kovidgoyal/calibre/master/recipes/scientific_american.recipe -O SA.recipe
+            python assets/SA/replace_SA.py
+            ebook-convert SA.recipe output_raw.epub
+            ebook-meta output_raw.epub > epub_metadata.txt
+            ebook-meta output_raw.epub --get-cover=cover.jpg
+            unzip -o output_raw.epub -d output_folder
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|<hr[^>]*/><h4[^>]*>On supporting.*ideas shaping our world today.</p><hr[^>]*/>||g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|<hr class="calibre\d+" data-block="sciam/raw_html"/>||g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|This article was downloaded by <strong[^>]*>calibre</strong> from ||g' {} \;
+            perl -pi -e 's|calibre</dc:creator>|Scientific American</dc:creator>|g' output_folder/content.opf
+            cd output_folder
+            zip -X0 ../output.epub mimetype
+            zip -r ../output.epub .
+            cd ..
+            rm -rf output_folder
+            ebook-convert output.epub output.pdf \
+                --pdf-page-margin-top 30 \
+                --pdf-page-margin-bottom 40 \
+                --base-font-size 13 \
+                --extra-css "assets/SA/styles_SA.css"
+            folder_name=$(cat published_date.txt)
+            year=$(echo "$folder_name" | cut -d '-' -f 1)
+            mkdir -p SA/"$year"/"$folder_name"
+            mv output.epub SA/"$year"/"$folder_name"/SA_"$folder_name".epub
+            mv output.pdf SA/"$year"/"$folder_name"/SA_"$folder_name".pdf
+            mv cover.jpg SA/"$year"/"$folder_name"
+          done
+
+      - name: Generate The Economist
+        if: ${{ github.event.inputs.economist == 'true' }}
+        run: |
+          python3 -m venv venv
+          source venv/bin/activate
+          pip install requests beautifulsoup4
+          python assets/TE/TEdate.py
+
+          if [[ "${{ github.event.inputs.enable_batch_mode }}" == "true" ]]; then
+            issue_count_TE=$(awk 'END{print NR}' issuedate_TE.txt)
+            echo "Batch mode: Found $issue_count_TE issues to process"
+          else
+            # issue_count_TE=1
+            issue_count_TE=${{ github.event.inputs.fixed_issue_count }}
+            echo "Fixed mode: Processing $issue_count_TE issues"
+          fi
+          
+          for i in $(seq 1 $issue_count_TE); do
+            echo "Processing issue $i of $issue_count_TE"
+
+            wget https://raw.githubusercontent.com/kovidgoyal/calibre/master/recipes/economist.recipe -O TE.recipe
+            python assets/TE/replace_TE.py
+            ebook-convert TE.recipe output_raw.epub
+            ebook-meta output_raw.epub > epub_metadata.txt
+            ebook-meta output_raw.epub --get-cover=cover.jpg
+            unzip -o output_raw.epub -d output_folder
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|<blockquote class="calibre\d+">.{0,1000}?</blockquote>||g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|<p[^>]*><i[^>]*>(\S+ ){0,300}newsletter.*?</i></p>||g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|<p[^>]*><b[^>]*><i[^>]*>We.re hiring(\S+ ){0,300}newsletter.*</i></p>||g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|■|<span style="color: #e3120b;">■</span>|g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 'if (/Economic data, commodities and markets/) { s|<div class="calibre-nuked-tag-article">|<div class="calibre-nuked-tag-article economic-data-section">|; }' {} \;
+            find output_folder -type f -name "*.html" -exec perl -0777 -pi -e 's|<blockquote class="calibre\d+">\s*<p class="calibre\d+"><b class="calibre\d+">More from this Special Report</b></p>\s*</blockquote>(?:\s*<blockquote class="calibre\d+">\s*<p class="calibre\d+">.{0,500}?</p>\s*</blockquote>)*?\s*</div>||g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|This article was downloaded by <strong[^>]*>calibre</strong> from ||g' {} \;
+            perl -pi -e 's|calibre</dc:creator>|The Economist</dc:creator>|g' output_folder/content.opf
+            cd output_folder
+            zip -X0 ../output.epub mimetype
+            zip -r ../output.epub .
+            cd ..
+            rm -rf output_folder
+            ebook-convert output.epub output.pdf \
+                --pdf-page-margin-top 30 \
+                --pdf-page-margin-bottom 40 \
+                --base-font-size 13 \
+                --extra-css "assets/TE/styles_TE.css"
+            full_published_date=$(grep "Published" epub_metadata.txt | awk -F ":" '{print $2}' | tr -d '[:space:]')
+            date_only=$(echo "$full_published_date" | cut -d'T' -f1)
+            if [ "$date_only" = "2025-11-02" ]; then
+                date_only="2025-11-01"
+            fi
+            year=$(echo "$date_only" | cut -d '-' -f 1)
+            mkdir -p TE/"$year"/"$date_only"
+            mv output.epub TE/"$year"/"$date_only"/TE_"$date_only".epub
+            mv output.pdf TE/"$year"/"$date_only"/TE_"$date_only".pdf
+            mv cover.jpg TE/"$year"/"$date_only"
+          done
+
+      - name: Generate TIME
+        if: ${{ github.event.inputs.time == 'true' }}
+        run: |
+          python3 -m venv venv
+          source venv/bin/activate
+          pip install requests beautifulsoup4 selenium
+          python assets/TM/TIME.py
+
+          if [[ "${{ github.event.inputs.enable_batch_mode }}" == "true" ]]; then
+            issue_count_TM=$(awk 'END{print NR}' issueID_TM.txt)
+            echo "Batch mode: Found $issue_count_TM issues to process"
+          else
+            issue_count_TM=${{ github.event.inputs.fixed_issue_count }}
+            echo "Fixed mode: Processing $issue_count_TM issues"
+          fi
+          
+          for i in $(seq 1 $issue_count_TM); do
+            echo "Processing issue $i of $issue_count_TM"
+
+            wget https://raw.githubusercontent.com/kovidgoyal/calibre/master/recipes/time_magazine.recipe -O TM.recipe
+            python assets/TM/replace_TM.py
+            ebook-convert TM.recipe output_raw.epub --epub-max-image-size 2000x2400
+            ebook-meta output_raw.epub > epub_metadata.txt
+            ebook-meta output_raw.epub --get-cover=cover.jpg
+            unzip -o output_raw.epub -d output_folder
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|<p[^>]*calibre\d+[^>]*>.{0,300}?magazineshop.{0,500}?</p>||g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|<p[^>]*calibre\d+[^>]*>.{0,300}?timecoverstore.{0,500}?</p>||g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|<div class="calibre\d+">\[video id=(\w+) autostart="viewable"\]</div>||g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|<p class="calibre\d+"><a href="([^"]+)"[^>]*><em class="calibre\d+">(.{0,100})</em></a></p>||g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -0777 -pi -e 's|<p class="calibre\d+"><strong class="calibre\d+">Read more from.*?</strong></p>(?:\s+<p class="calibre\d+"><em class="calibre\d+"><a href="[^"]*">[^<]*</a></em></p>)+||g' {} \;
+            find output_folder -type f -name "*.html" -exec perl -pi -e 's|This article was downloaded by <strong[^>]*>calibre</strong> from ||g' {} \;
+            perl -pi -e 's|calibre</dc:creator>|TIME</dc:creator>|g' output_folder/content.opf
+            cd output_folder
+            zip -X0 ../output.epub mimetype
+            zip -r ../output.epub .
+            cd ..
+            rm -rf output_folder
+            ebook-convert output.epub output.pdf \
+                --pdf-page-margin-top 30 \
+                --pdf-page-margin-bottom 40 \
+                --base-font-size 13 \
+                --extra-css "assets/TM/styles_TM.css"
+            full_title_date=$(grep "Title" epub_metadata.txt | awk -F'[][]' '{print $2}')
+            date_only=$(date -d "$full_title_date" +"%Y-%m-%d")
+            year=$(date -d "$date_only" +"%Y")
+            folder_name=$date_only
+            mkdir -p TM/"$year"/"$folder_name"
+            mv output.epub TM/"$year"/"$folder_name"/TM_"$folder_name".epub
+            mv output.pdf TM/"$year"/"$folder_name"/TM_"$folder_name".pdf
+            mv cover.jpg TM/"$year"/"$folder_name"
+          done
+
+      - name: Commit and Push changes
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          declare -a dirs_to_add=()
+          declare -a magazine_names=()
+          if [[ "${{ github.event.inputs.new_yorker }}" == "true" ]]; then
+            dirs_to_add+=("NY")
+            magazine_names+=("The New Yorker")
+          fi
+          if [[ "${{ github.event.inputs.scientific_american }}" == "true" ]]; then
+            dirs_to_add+=("SA")
+            magazine_names+=("Scientific American")
+          fi
+          if [[ "${{ github.event.inputs.economist }}" == "true" ]]; then
+            dirs_to_add+=("TE")
+            magazine_names+=("The Economist")
+          fi
+          if [[ "${{ github.event.inputs.time }}" == "true" ]]; then
+            dirs_to_add+=("TM")
+            magazine_names+=("Time")
+          fi
+          if [ ${#dirs_to_add[@]} -ne 0 ]; then
+            git add "${dirs_to_add[@]}"
+          fi
+          if ! git diff --staged --quiet; then
+            mode_info=""
+            if [[ "${{ github.event.inputs.enable_batch_mode }}" == "true" ]]; then
+              mode_info=" (batch mode)"
+            else
+              mode_info=" (${{ github.event.inputs.fixed_issue_count }} issues)"
+            fi
+            if [ ${#magazine_names[@]} -ne 0 ]; then
+              commit_message="Add magazines: $(IFS=', '; echo "${magazine_names[*]}")$mode_info"
+            else
+              commit_message="Add generated magazines$mode_info"
+            fi
+            git commit -m "$commit_message"
+            git push
+          else
+            echo "No changes to commit"
+
+          fi
